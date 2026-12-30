@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "bin"))
 import finder  # noqa: E402
 
 REAL_RUN = subprocess.run
+REAL_POPEN = subprocess.Popen
 
 
 def git(root: Path, *args: str) -> None:
@@ -218,6 +219,11 @@ class FakePicker:
         self.written = ""
         self.stdin.close = lambda: setattr(self, "written", self.stdin.getvalue())
 
+    def launch(self, argv, **options):
+        if argv == [finder.ROZI, "pick", "--json"]:
+            return self
+        return REAL_POPEN(argv, **options)
+
     def wait(self) -> int:
         return 0
 
@@ -245,9 +251,50 @@ class FinderTest(TempDirTest):
 
     def serve(self, instance: finder.Finder, *replies: dict[str, object]) -> FakePicker:
         picker = FakePicker(list(replies))
-        with mock.patch.object(finder.subprocess, "Popen", return_value=picker):
+        with mock.patch.object(finder.subprocess, "Popen", picker.launch):
             instance.serve()
         return picker
+
+    def test_picker_opens_before_scanning_and_only_loads_visited_tabs(self) -> None:
+        git(self.root, "init", "-q")
+        write(self.root, "src/main.rs")
+        fake = FakeRozi([], capabilities=["pick-query-events"])
+        picker = FakePicker([{"tab": "dirs"}, {"tab": "files"}, {"cancelled": True}])
+        tree_entries = finder.tree_entries
+
+        def scan(*args):
+            self.assertTrue(picker.stdin.getvalue(), "the picker must open before the scan")
+            opening = json.loads(picker.stdin.getvalue())
+            self.assertEqual(opening["tab"], "files")
+            self.assertIn("disabled", opening["rows"][0])
+            return tree_entries(*args)
+
+        with (
+            mock.patch.object(finder, "tree_entries", side_effect=scan) as tree,
+            mock.patch.object(finder, "changed_entries") as changed,
+            mock.patch.object(finder, "jump_entries") as jump,
+            mock.patch.object(finder.subprocess, "Popen", picker.launch),
+        ):
+            self.finder(fake).serve()
+
+        tree.assert_called_once()
+        changed.assert_not_called()
+        jump.assert_not_called()
+        self.assertFalse(any(call[0] == "list-panes" for call in fake.calls))
+        _, files, dirs = picker.lines()
+        self.assertEqual([row["label"] for row in files["rows"]], ["src/main.rs"])
+        self.assertEqual([row["label"] for row in dirs["rows"]], [".", "src/"])
+
+    def test_opening_jump_skips_the_tree_and_opens_the_selected_directory(self) -> None:
+        fake = FakeRozi([{"id": 8, "cwd": "/other"}], capabilities=["pick-query-events"])
+        with mock.patch.object(finder, "tree_entries", return_value=([], [])) as tree:
+            picker = self.serve(
+                self.finder(fake, "jump"),
+                {"action": "open", "tab": "jump", "selected": "/other"},
+            )
+        tree.assert_not_called()
+        self.assertEqual(picker.lines()[1]["rows"][0]["id"], "/other")
+        self.assertEqual(fake.sent(), [["split", "--cwd", "/other", "--focus"]])
 
     def test_enter_types_the_quoted_path_into_the_source_pane(self) -> None:
         write(self.root, "my file.txt")
@@ -366,7 +413,8 @@ class FinderTest(TempDirTest):
         request, *later = picker.lines()
         self.assertIs(request["report_query"], True)
         self.assertNotIn("search", [action["id"] for action in request["actions"]])
-        answers = later[3:]  # after the three other tabs' opening rows
+        self.assertEqual(later[0]["query_seq"], 0)
+        answers = [line for line in later if line.get("query_seq")]
         self.assertEqual({line["tab"] for line in answers}, {"files"})
         self.assertEqual([row["id"] for row in answers[-1]["rows"]], [last])
         self.assertEqual(answers[-1]["query_seq"], 2)

@@ -29,7 +29,9 @@ Later releases can be applied with `rozi extensions update finder`.
 ## Use
 
 Press `Ctrl+A`, then `x`, then `f`, or choose **Find files…** in the command palette. Type to
-filter, and switch tabs with `Tab` and `Shift+Tab`.
+filter, and switch tabs with `Tab` and `Shift+Tab`. On rozi 0.0.47 or newer you can start typing
+while the list loads. Files and Directories share one scan. Changed and Jump load when you
+first visit them.
 
 | Tab | Lists |
 | --- | --- |

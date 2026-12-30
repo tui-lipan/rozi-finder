@@ -8,6 +8,7 @@ import os
 import queue
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -28,6 +29,8 @@ TABS = [
     {"id": "changed", "label": "Changed"},
     {"id": "jump", "label": "Jump"},
 ]
+TAB_IDS = tuple(tab["id"] for tab in TABS)
+LOADING = [{"label": "Loading…", "disabled": ""}]
 
 # Tabs whose rows are sent ranked for the search text, on a rozi that reports it.
 RANKED_TABS = {"files", "dirs"}
@@ -193,7 +196,7 @@ def tree_entries(base: str, in_repository: bool, hidden: bool) -> tuple[list[Ent
         except OSError:
             continue  # deleted in the worktree, or a dangling link
         modified = status.st_mtime
-        if os.path.isdir(path):  # a submodule or nested repository
+        if stat.S_ISDIR(status.st_mode):  # a submodule or nested repository
             newest[relative] = max(newest.get(relative, 0.0), modified)
         else:
             files.append((modified, Entry(path, relative, False, age(now - modified))))
@@ -359,24 +362,35 @@ class Finder:
         self.cwd = cwd
         self.pane = os.environ.get("ROZI_SOURCE_PANE", "")
         self.editor = str(config.get("editor") or "")
-        root = repository_root(cwd)
-        self.base = root if root and config.get("root") != "directory" else cwd
-        self.panes = session_panes()
-        files, dirs = tree_entries(self.base, root is not None, config.get("hidden") is True)
-        self.entries: dict[str, list[Entry]] = {
-            "files": files,
-            "dirs": dirs,
-            "changed": changed_entries(root, self.base) if root else [],
-            "jump": jump_entries(self.panes, cwd),
-        }
-        self.tab = tab if tab in self.entries else "files"
-        self.by_path = {
-            tab: {entry.path: entry for entry in entries} for tab, entries in self.entries.items()
-        }
+        self.root = repository_root(cwd)
+        self.base = self.root if self.root and config.get("root") != "directory" else cwd
+        self.hidden = config.get("hidden") is True
+        self.tab = tab if tab in TAB_IDS else "files"
+        self.entries: dict[str, list[Entry]] = {}
         self.live = reports_search_text()
+        if not self.live:
+            # The legacy search action must be declared up front if any tab overflows.
+            for name in TAB_IDS:
+                self.load(name)
+
+    def load(self, tab: str) -> None:
+        if tab in self.entries:
+            return
+        if tab in ("files", "dirs"):
+            self.entries["files"], self.entries["dirs"] = tree_entries(
+                self.base, self.root is not None, self.hidden
+            )
+        elif tab == "changed":
+            self.entries[tab] = changed_entries(self.root, self.base) if self.root else []
+        elif tab == "jump":
+            self.entries[tab] = jump_entries(session_panes(), self.cwd)
 
     def oversized(self, tab: str) -> bool:
         return len(self.entries[tab]) > MAX_ROWS
+
+    def answers_query(self, tab: str) -> bool:
+        # Small grouped tabs keep their order and let rozi filter the complete list.
+        return tab in RANKED_TABS or self.oversized(tab)
 
     def rows(self, tab: str, query: str = "") -> list[dict[str, object]]:
         return [entry.row() for entry in search(self.entries[tab], query)[:MAX_ROWS]]
@@ -388,7 +402,7 @@ class Finder:
             "empty": "Nothing here",
             "tabs": TABS,
             "tab": self.tab,
-            "rows": self.rows(self.tab),
+            "rows": LOADING if self.live else self.rows(self.tab),
             "actions": [
                 {"id": "go", "key": "ctrl-g", "label": "go", "close": True},
                 {"id": "open", "key": "ctrl-o", "label": "open", "close": True},
@@ -421,7 +435,7 @@ class Finder:
             raise FinderError("Could not type into the pane")
 
     def at_shell_prompt(self) -> bool:
-        for pane in self.panes:
+        for pane in session_panes():
             if str(pane.get("id")) == self.pane:
                 # rozi names no foreground program while the pane's own shell waits at its prompt.
                 program = pane.get("foreground_program")
@@ -460,7 +474,7 @@ class Finder:
         notify(f"Copied {home_relative(entry.path)}")
 
     def act(self, action: str | None, tab: str, selected: object) -> None:
-        entry = self.by_path[tab].get(selected) if isinstance(selected, str) else None
+        entry = next((item for item in self.entries[tab] if item.path == selected), None)
         if entry is None:
             return
         if action is None:
@@ -523,24 +537,44 @@ class Finder:
                     break
             return reply
 
+        # rozi keeps each tab's rows and query across switches. Send its initial rows once,
+        # even when another tab already populated the shared file and directory cache.
+        shown: set[str] = set()
+
+        def show(tab: str) -> bool:
+            if tab != self.tab and tab not in self.entries:
+                if not send({"tab": tab, "rows": LOADING}):
+                    return False
+            self.load(tab)
+            shown.add(tab)
+            snapshot = {"tab": tab, "rows": self.rows(tab)}
+            if self.live and self.answers_query(tab):
+                # Discard the unfiltered snapshot if the user typed during the scan.
+                snapshot["query_seq"] = 0
+            return send(snapshot)
+
         try:
             alive = send(self.request())
-            for tab in self.entries:
-                if alive and tab != self.tab:
-                    alive = send({"tab": tab, "rows": self.rows(tab)})
+            if self.live:
+                alive = alive and show(self.tab)
+            else:
+                shown.add(self.tab)
+                for tab in TAB_IDS:
+                    if alive and tab != self.tab:
+                        alive = show(tab)
             while alive:
                 event = next_reply()
                 if event is None or event.get("cancelled"):
                     break
                 tab = event.get("tab")
-                if tab not in self.entries:
+                if tab not in TAB_IDS:
                     continue
+                if tab not in shown and not show(tab):
+                    break
                 action = event.get("action")
                 query = event.get("query", event.get("input") if action == "search" else None)
                 if isinstance(query, str):
-                    # Files and directories are ranked here, whatever their number, so the best
-                    # match is first. The grouped tabs are short and keep their order.
-                    if tab in RANKED_TABS or self.oversized(tab):
+                    if self.answers_query(tab):
                         answer: dict[str, object] = {"tab": tab, "rows": self.rows(tab, query)}
                         if "query_seq" in event:
                             # rozi drops an answer to text that has since changed.
