@@ -15,6 +15,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass
+from pathlib import Path
 
 ROZI = os.environ.get("ROZI_BIN", "rozi")
 
@@ -111,6 +112,10 @@ def reports_search_text() -> bool:
 def repository_root(cwd: str) -> str | None:
     output = run(["git", "-C", cwd, "rev-parse", "--show-toplevel"])
     root = output.strip() if output else ""
+    if not root:
+        path = Path(cwd)
+        if any((parent / ".git").exists() for parent in (path, *path.parents)):
+            raise FinderError("Cannot read this repository. Check that git is installed here")
     return root or None
 
 
@@ -170,10 +175,10 @@ def walk_paths(base: str, hidden: bool) -> tuple[list[str], list[str]]:
             except OSError:
                 continue
             dirs.append(path)
-            tracked = git_paths(child.path) if os.path.exists(os.path.join(child.path, ".git")) else None
-            if tracked is None:
+            if not os.path.exists(os.path.join(child.path, ".git")):
                 queue.append(path)
             else:
+                tracked = git_paths(child.path) or []
                 room = max(0, MAX_WALK - len(files) - len(dirs))
                 files.extend(os.path.join(path, inner) for inner in tracked[:room])
     return files, dirs
@@ -181,9 +186,12 @@ def walk_paths(base: str, hidden: bool) -> tuple[list[str], list[str]]:
 
 def tree_entries(base: str, in_repository: bool, hidden: bool) -> tuple[list[Entry], list[Entry]]:
     """Files and directories under `base`, each most recently changed first."""
-    listed = git_paths(base) if in_repository else None
     extra_dirs: list[str] = []
-    if listed is None:
+    if in_repository:
+        listed = git_paths(base)
+        if listed is None:
+            raise FinderError("Git could not list this repository")
+    else:
         listed, extra_dirs = walk_paths(base, hidden)
 
     now = time.time()
@@ -357,10 +365,11 @@ def copy_to_clipboard(text: str) -> None:
 
 
 class Finder:
-    def __init__(self, cwd: str, tab: str) -> None:
+    def __init__(self, cwd: str, tab: str, pane: str, remote: bool = False) -> None:
         config = settings()
         self.cwd = cwd
-        self.pane = os.environ.get("ROZI_SOURCE_PANE", "")
+        self.pane = pane
+        self.remote = remote
         self.editor = str(config.get("editor") or "")
         self.root = repository_root(cwd)
         self.base = self.root if self.root and config.get("root") != "directory" else cwd
@@ -383,7 +392,10 @@ class Finder:
         elif tab == "changed":
             self.entries[tab] = changed_entries(self.root, self.base) if self.root else []
         elif tab == "jump":
-            self.entries[tab] = jump_entries(session_panes(), self.cwd)
+            panes = session_panes()
+            if not self.remote and os.environ.get("ROZI_REMOTE_HOST"):
+                panes = [pane for pane in panes if pane.get("workspace") == 0]
+            self.entries[tab] = jump_entries(panes, self.cwd)
 
     def oversized(self, tab: str) -> bool:
         return len(self.entries[tab]) > MAX_ROWS
@@ -465,11 +477,13 @@ class Finder:
         editor = self.editor or os.environ.get("VISUAL") or os.environ.get("EDITOR") or ""
         argv = shlex.split(editor)
         if not argv:
-            raise FinderError("No editor: set `editor` in [extensions.finder], or $EDITOR")
+            raise FinderError("Set $VISUAL or $EDITOR on this host, or `editor` in [extensions.finder]")
         if not rozi("split", "--cwd", self.base, "--focus", "--argv", *argv, entry.path):
             raise FinderError("Could not open a pane")
 
     def copy(self, entry: Entry) -> None:
+        if self.remote:
+            raise FinderError("Update rozi on both machines to copy from a picker over SSH")
         copy_to_clipboard(entry.path)
         notify(f"Copied {home_relative(entry.path)}")
 
@@ -596,7 +610,31 @@ def main(arguments: list[str]) -> int:
         print("run this through rozi: rozi run-action finder.files", file=sys.stderr)
         return 2
     try:
-        Finder(os.getcwd(), arguments[0] if arguments else "files").serve()
+        tab = arguments[0] if arguments and arguments[0] in TAB_IDS else "files"
+        remote = arguments[1:] == ["remote"]
+        pane = os.environ.get("ROZI_SOURCE_PANE", "")
+        if remote or os.environ.get("ROZI_REMOTE_HOST"):
+            if remote:
+                # Placed commands have no source pane. Pin both cwd and input to one focus.
+                try:
+                    layout = json.loads(run([ROZI, "layout", "get", "--format", "json"]) or "{}")
+                    pane = str(layout["data"]["client"]["focused_pane"])
+                except (ValueError, KeyError, TypeError):
+                    raise FinderError("Focus a pane and try Finder again") from None
+            matches = [p for p in session_panes() if str(p.get("id")) == pane]
+            if len(matches) != 1:
+                raise FinderError("Cannot identify the pane. Close scratchpad panes and try again")
+            source = matches[0]
+            if not remote and source.get("workspace") != 0:
+                if not rozi("run-action", f"finder.remote-{tab}"):
+                    raise FinderError("Could not start Finder on the session host")
+                return 0
+            cwd = source.get("cwd")
+            if not isinstance(cwd, str) or not os.path.isabs(cwd) or not os.path.isdir(cwd):
+                raise FinderError("Pane directory unavailable. Change directory and try again")
+        else:
+            cwd = os.getcwd()
+        Finder(cwd, tab, pane, remote).serve()
     except FinderError as error:
         # The notification is the report; a non-zero exit would add rozi's vaguer one.
         notify(str(error), error=True)

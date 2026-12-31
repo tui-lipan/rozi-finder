@@ -15,7 +15,9 @@ one Python command.
 ## Workflow rules
 
 - Use only public interfaces: `git`, `zoxide query`, and rozi's documented CLI (`api describe`, `pick`,
-  `list-panes`, `send-text`, `send-keys`, `split`, `notify`) and extension environment.
+  `list-panes`, `layout get`, `run-action`, `send-text`, `send-keys`, `split`, `notify`) and extension environment.
+- Keep public commands on the client for scratchpad access. Dispatch SSH panes to hidden
+  `active-session` commands. Never use clipboard tools on the remote host.
 - Never type a command into a pane unless `list-panes` shows a supported shell, or no foreground
   program, in it. Open a new pane instead.
 - Everything typed into a pane goes through `shlex.quote`. A path never composes a command line

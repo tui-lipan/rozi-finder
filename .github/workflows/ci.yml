@@ -25,6 +25,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: finder
       - uses: actions/checkout@v4
         with:
           repository: tui-lipan/rozi
@@ -34,4 +36,4 @@ jobs:
         with:
           workspaces: .ci/rozi
       - name: Validate extension manifest
-        run: cargo run --manifest-path .ci/rozi/Cargo.toml --bin rozi -- extensions check "$GITHUB_WORKSPACE"
+        run: cargo run --manifest-path .ci/rozi/Cargo.toml --bin rozi -- extensions check "$GITHUB_WORKSPACE/finder"

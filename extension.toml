@@ -2,7 +2,7 @@
 id = "finder"
 title = "Finder"
 description = "Find a file or directory in a picker, then insert its path, cd to it, open it, or copy it"
-version = "0.3.1"
+version = "0.4.0"
 api = 1
 min_rozi = "0.0.46"
 platforms = ["linux", "macos"]
@@ -39,3 +39,28 @@ exec = ["python3", "{extension_dir}/bin/finder.py", "changed"]
 id = "jump"
 label = "Jump to directory…"
 exec = ["python3", "{extension_dir}/bin/finder.py", "jump"]
+
+# The client commands above keep scratchpad access and dispatch here for SSH panes.
+[[commands]]
+id = "remote-files"
+exec = ["python3", "{extension_dir}/bin/finder.py", "files", "remote"]
+hidden = true
+placement = "active-session"
+
+[[commands]]
+id = "remote-dirs"
+exec = ["python3", "{extension_dir}/bin/finder.py", "dirs", "remote"]
+hidden = true
+placement = "active-session"
+
+[[commands]]
+id = "remote-changed"
+exec = ["python3", "{extension_dir}/bin/finder.py", "changed", "remote"]
+hidden = true
+placement = "active-session"
+
+[[commands]]
+id = "remote-jump"
+exec = ["python3", "{extension_dir}/bin/finder.py", "jump", "remote"]
+hidden = true
+placement = "active-session"

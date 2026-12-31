@@ -14,6 +14,19 @@ in the pane: a shell, an editor, or a coding agent's prompt.
 - Optional: `git`, to list a repository; [zoxide](https://github.com/ajeetdsouza/zoxide), for the
   Jump tab; `wl-copy`, `xclip`, `xsel`, or `pbcopy`, to copy a path
 
+### Remote sessions
+
+With `--remote`, install Finder on the client. The same keys search the session host's files
+and insert paths, change directories and open panes there. The scratchpad still uses the
+client's files. If Finder cannot tell which pane you are in after switching sessions, close
+the scratchpad panes and try again.
+
+Both machines need `python3`. The host's rozi needs `remote-extension-runtime` and
+`extension-state-dir` in `rozi api describe`. If the runtime is too old or Python is missing,
+rozi reports the problem. Finder uses the settings from the client. Install Git, zoxide and
+your editor where the files are. Finder skips repositories it cannot list with Git and
+reports an error if you start inside one.
+
 ## Install
 
 From rozi's **Extensions…** palette entry, open the **Discover** tab and install `finder`. Or use
@@ -108,12 +121,14 @@ Set these under `[extensions.finder]` in `config.toml`:
 | --- | --- | --- |
 | `root` | `"repository"` | `"repository"` lists the whole Git repository the pane is in. `"directory"` lists only the pane's directory. |
 | `hidden` | `false` | Outside a Git repository, also list entries whose names start with a dot. Inside one, they are listed whenever Git lists them. |
-| `editor` | `""` | Command `Ctrl+O` opens a file with, such as `"nvim"` or `"code -w"`. Empty uses `$VISUAL`, then `$EDITOR`. |
+| `editor` | `""` | Command `Ctrl+O` opens a file with, such as `"nvim"` or `"code -w"`. Empty uses `$VISUAL`, then `$EDITOR` on the machine running Finder. |
+
+Over SSH, rozi reads the host's login environment when supported. If your editor is set only
+in a running shell or the host runs an older rozi, set `editor` explicitly.
 
 ## Limits
 
-- The picker lists the machine the rozi client runs on. In a session attached with `--remote`, it
-  does not list the remote host's files.
+- Clipboard tools work only for local files.
 - One path at a time: the picker has no multiple selection.
 - A file that has been deleted but not committed appears on the Changed tab only.
 

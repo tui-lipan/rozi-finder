@@ -49,6 +49,18 @@ class TempDirTest(unittest.TestCase):
 
 
 class ListingTest(TempDirTest):
+    def test_missing_git_never_exposes_ignored_files(self) -> None:
+        write(self.root, "repo/.git/config")
+        write(self.root, "repo/src/private.txt")
+        with mock.patch.object(finder, "run", return_value=None):
+            with self.assertRaisesRegex(finder.FinderError, "git"):
+                finder.repository_root(str(self.root / "repo/src"))
+            files, dirs = finder.tree_entries(str(self.root), False, hidden=True)
+            self.assertFalse(files)
+            self.assertEqual([entry.label for entry in dirs], [".", "repo/"])
+            with self.assertRaisesRegex(finder.FinderError, "Git"):
+                finder.tree_entries(str(self.root / "repo"), True, hidden=True)
+
     def test_a_repository_lists_what_git_does_newest_first(self) -> None:
         git(self.root, "init", "-q")
         write(self.root, ".gitignore", age=900, text="build/\n")
@@ -192,6 +204,7 @@ class FakeRozi:
 
     def __init__(self, panes: list[dict[str, object]], capabilities: list[str] = []) -> None:
         self.panes = panes
+        self.focused = 8
         self.capabilities = capabilities
         self.calls: list[list[str]] = []
 
@@ -202,12 +215,14 @@ class FakeRozi:
         stdout = ""
         if argv[1] == "list-panes":
             stdout = json.dumps({"ok": True, "data": self.panes})
+        elif argv[1] == "layout":
+            stdout = json.dumps({"data": {"client": {"focused_pane": self.focused}}})
         elif argv[1] == "api":
             stdout = json.dumps({"capabilities": self.capabilities})
         return subprocess.CompletedProcess(argv, 0, stdout, "")
 
     def sent(self) -> list[list[str]]:
-        return [call for call in self.calls if call[0] not in {"list-panes", "pick", "api"}]
+        return [call for call in self.calls if call[0] not in {"list-panes", "layout", "pick", "api"}]
 
 
 class FakePicker:
@@ -231,6 +246,64 @@ class FakePicker:
         return [json.loads(line) for line in self.written.splitlines()]
 
 
+class RoutingTest(TempDirTest):
+    def start(self, fake, *args, host="server", replies=()):
+        picker = FakePicker(list(replies))
+        env = {"ROZI_EXTENSION": "finder", "ROZI_SOURCE_PANE": "7", "ROZI_REMOTE_HOST": host}
+        with (
+            mock.patch.dict(os.environ, env),
+            mock.patch.object(finder.subprocess, "run", fake),
+            mock.patch.object(finder.subprocess, "Popen", picker.launch),
+        ):
+            self.assertEqual(finder.main(list(args)), 0)
+        return picker.lines()
+
+    def test_local_startup_does_not_query_panes(self):
+        fake = FakeRozi([], ["pick-query-events"])
+        with mock.patch.object(finder.os, "getcwd", return_value=str(self.root)):
+            self.start(fake, "files", host="")
+        self.assertEqual(fake.calls, [["api", "describe"]])
+
+    def test_client_dispatches_each_tab_without_scanning_here(self):
+        for tab in finder.TAB_IDS:
+            fake = FakeRozi([{"id": 7, "workspace": 1, "cwd": "/remote"}])
+            self.assertEqual(self.start(fake, tab), [])
+            self.assertEqual(fake.sent(), [["run-action", f"finder.remote-{tab}"]])
+
+    def test_scratch_uses_its_local_directory_and_skips_remote_jump_paths(self):
+        write(self.root, "local")
+        fake = FakeRozi([{"id": 7, "workspace": 0, "cwd": str(self.root)},
+                         {"id": 8, "workspace": 1, "cwd": "/remote"}])
+        lines = self.start(fake, "files", replies=[{"selected": str(self.root / "local"), "tab": "files"}])
+        self.assertEqual(fake.sent(), [["send-text", "--target", "7", "local "]])
+        self.assertNotIn("/remote", [row["id"] for row in lines[-1]["rows"]])
+
+    def test_placed_command_uses_current_focus_for_both_directory_and_input(self):
+        write(self.root, "remote")
+        fake = FakeRozi([{"id": 8, "workspace": 1, "cwd": str(self.root)}])
+        self.start(fake, "files", "remote", host="",
+                   replies=[{"selected": str(self.root / "remote"), "tab": "files"}])
+        self.assertEqual(fake.sent(), [["send-text", "--target", "8", "remote "]])
+
+    def test_ambiguous_source_and_missing_directory_never_scan(self):
+        fake = FakeRozi([{"id": 7, "workspace": 0}, {"id": 7, "workspace": 1}])
+        self.assertEqual(self.start(fake, "files"), [])
+        self.assertIn("scratchpad", fake.sent()[0][1])
+        fake = FakeRozi([{"id": 8, "cwd": str(self.root / "gone")}])
+        self.assertEqual(self.start(fake, "files", "remote", host=""), [])
+        self.assertIn("Change directory", fake.sent()[0][1])
+
+    def test_remote_copy_never_uses_a_host_clipboard_tool(self):
+        write(self.root, "file")
+        fake = FakeRozi([{"id": 8, "cwd": str(self.root)}])
+        with mock.patch.object(finder, "copy_to_clipboard") as copy:
+            self.start(fake, "files", "remote", host="", replies=[
+                {"action": "copy", "tab": "files", "selected": str(self.root / "file")}
+            ])
+        copy.assert_not_called()
+        self.assertIn("copy from a picker", fake.sent()[0][1])
+
+
 class FinderTest(TempDirTest):
     def finder(self, fake: FakeRozi, tab: str = "files", **config: object) -> finder.Finder:
         environment = {
@@ -247,7 +320,7 @@ class FinderTest(TempDirTest):
         for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
-        return finder.Finder(str(self.root), tab)
+        return finder.Finder(str(self.root), tab, "7")
 
     def serve(self, instance: finder.Finder, *replies: dict[str, object]) -> FakePicker:
         picker = FakePicker(list(replies))
@@ -373,6 +446,18 @@ class FinderTest(TempDirTest):
             {"action": "open", "selected": str(self.root / "src"), "tab": "dirs"},
         )
         self.assertEqual(fake.sent(), [["split", "--cwd", str(self.root / "src"), "--focus"]])
+
+    def test_open_uses_host_environment_or_explains_how_to_set_an_editor(self):
+        write(self.root, "file")
+        fake = FakeRozi([])
+        instance = self.finder(fake)
+        event = {"action": "open", "tab": "files", "selected": str(self.root / "file")}
+        with mock.patch.dict(os.environ, VISUAL="nvim -p"):
+            self.serve(instance, event)
+        self.assertEqual(fake.sent()[0][-3:], ["nvim", "-p", str(self.root / "file")])
+        with mock.patch.dict(os.environ, VISUAL="", EDITOR=""):
+            with self.assertRaisesRegex(finder.FinderError, "on this host"):
+                self.serve(instance, event)
 
     def test_search_all_reaches_entries_past_the_row_limit(self) -> None:
         for index in range(finder.MAX_ROWS + 5):
