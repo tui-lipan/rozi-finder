@@ -12,7 +12,7 @@ in the pane: a shell, an editor, or a coding agent's prompt.
 - Python 3.10 or newer, available as `python3`
 - Linux or macOS
 - Optional: `git`, to list a repository; [zoxide](https://github.com/ajeetdsouza/zoxide), for the
-  Jump tab; `wl-copy`, `xclip`, `xsel`, or `pbcopy`, to copy a path
+  Jump tab; `wl-copy`, `xclip`, `xsel`, or `pbcopy` for local copying on older rozi
 
 ### Remote sessions
 
@@ -61,13 +61,31 @@ Git lists it, so what it ignores, such as a build directory, stays out.
 | --- | --- |
 | `Enter` | Type the path into the pane, quoted for a shell and followed by a space, without pressing `Enter`. On the Jump tab, go there instead. |
 | `Ctrl+G` | Go there: `cd` to the directory, or to a file's directory. See [Going to a directory](#going-to-a-directory). |
-| `Ctrl+O` | Open: a file in your editor, a directory as a shell, each in a new pane. |
-| `Ctrl+Y` | Copy the absolute path. |
+| `Ctrl+O` | Open files together in one editor pane and each directory in a new shell pane. |
+| `Ctrl+Y` | Copy absolute paths to the client's clipboard, one per line. |
+| `Ctrl+T` | Mark or unmark a row and move down, when rozi supports marks. |
+| `Alt+Up`, `Alt+Down` | Scroll the preview, when visible. The mouse wheel also scrolls it. |
 | `Ctrl+F` | Search every entry. Shown only for a large tree on an older rozi; see [Searching](#searching). |
 | `Esc` | Close the picker. |
 
 A typed path is relative to the pane's directory when it is inside the pane's directory or
 repository, and absolute otherwise.
+
+### Marks and previews
+
+Finder checks `rozi api describe` on the machine running the picker command. Each feature
+works independently.
+
+- With `pick-multi`, mark paths with `Ctrl+T`. Each tab keeps its own marks across searches.
+  Insert, copy and open use the marked paths in the order you marked them, even if the current
+  search finds nothing. With no marks they use the highlighted path. Going to a directory
+  (including `Enter` on Jump) uses the highlighted path, or the first mark if none is highlighted.
+- With `pick-preview`, a wide window shows the start of a text file or up to 200 directory
+  entries next to the list. Changed shows the Git diff for tracked files, the staged diff for
+  staged-only changes and file contents for untracked files. Text and diffs show up to 32 KiB.
+  Binary files, files over 2 MiB, links, special files and unreadable paths get a short message.
+- With `pick-copy`, rozi copies on the machine showing the window. Over SSH both machines need
+  this feature. For local files Finder can also use a clipboard tool.
 
 Each tab also has its own command, which opens the picker on that tab:
 
@@ -128,8 +146,8 @@ in a running shell or the host runs an older rozi, set `editor` explicitly.
 
 ## Limits
 
-- Clipboard tools work only for local files.
-- One path at a time: the picker has no multiple selection.
+- Without picker support for copying, remote files cannot be copied to the client's clipboard.
+- Without `pick-multi`, actions work on one path at a time.
 - A file that has been deleted but not committed appears on the Changed tab only.
 
 ## Development

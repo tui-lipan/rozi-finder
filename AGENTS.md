@@ -26,6 +26,8 @@ one Python command.
   by answering `query` replies on a rozi with `pick-query-events`, and through the `search` action
   on one without.
 - Rows sent for search text are ranked best match first: rozi shows them in that order.
+- Gate each picker feature separately. Send previews only in response to a highlight, keep
+  preview reads off the picker loop, and never read special files.
 - A repository met while walking a plain directory is listed with `git ls-files`, never walked,
   so ignored files stay out.
 - Keep the command standard-library Python 3.10 with no third-party dependencies.
