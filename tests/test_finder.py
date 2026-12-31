@@ -676,13 +676,14 @@ class FinderTest(TempDirTest):
             instance.remote = True
             self.serve(instance, dict(event, copied=True))
             copy.assert_not_called()
-            self.assertEqual(fake.sent()[0][1], "Copied 2 paths")
+            self.assertEqual(fake.sent(), [])  # rozi already says it copied
             with self.assertRaisesRegex(finder.FinderError, "over SSH"):
                 self.serve(instance, event)
             copy.assert_not_called()
             instance.remote = False
             self.serve(instance, event)
             copy.assert_called_once_with("\n".join(paths))
+            self.assertEqual(fake.sent()[-1][1], "Copied 2 paths")
 
 
 if __name__ == "__main__":

@@ -472,7 +472,8 @@ class Finder:
             copy["copy"] = True
         request: dict[str, object] = {
             "title": f"Find in {os.path.basename(self.base) or self.base}",
-            "width": 90,
+            # A preview needs the room that long paths would otherwise take.
+            "width": 70 if "pick-preview" in self.capabilities else 90,
             "empty": "Nothing here",
             "tabs": TABS,
             "tab": self.tab,
@@ -569,8 +570,8 @@ class Finder:
                 if self.remote:
                     raise FinderError("Update rozi on both machines to copy from a picker over SSH")
                 copy_to_clipboard("\n".join(entry.path for entry in entries))
-            label = home_relative(entries[0].path) if len(entries) == 1 else f"{len(entries)} paths"
-            notify(f"Copied {label}")
+                label = home_relative(entries[0].path) if len(entries) == 1 else f"{len(entries)} paths"
+                notify(f"Copied {label}")
 
     # Picker stream
 
