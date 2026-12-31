@@ -15,7 +15,9 @@ one Python command.
 ## Workflow rules
 
 - Use only public interfaces: `git`, `zoxide query`, and rozi's documented CLI (`api describe`, `pick`,
-  `list-panes`, `send-text`, `send-keys`, `split`, `notify`) and extension environment.
+  `list-panes`, `layout get`, `run-action`, `send-text`, `send-keys`, `split`, `notify`) and extension environment.
+- Keep public commands on the client for scratchpad access. Dispatch SSH panes to hidden
+  `active-session` commands. Never use clipboard tools on the remote host.
 - Never type a command into a pane unless `list-panes` shows a supported shell, or no foreground
   program, in it. Open a new pane instead.
 - Everything typed into a pane goes through `shlex.quote`. A path never composes a command line
@@ -24,6 +26,8 @@ one Python command.
   by answering `query` replies on a rozi with `pick-query-events`, and through the `search` action
   on one without.
 - Rows sent for search text are ranked best match first: rozi shows them in that order.
+- Gate each picker feature separately. Send previews only in response to a highlight, keep
+  preview reads off the picker loop, and never read special files.
 - A repository met while walking a plain directory is listed with `git ls-files`, never walked,
   so ignored files stay out.
 - Keep the command standard-library Python 3.10 with no third-party dependencies.

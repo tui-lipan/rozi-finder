@@ -15,6 +15,8 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass
+from itertools import islice
+from pathlib import Path
 
 ROZI = os.environ.get("ROZI_BIN", "rozi")
 
@@ -22,6 +24,7 @@ ROZI = os.environ.get("ROZI_BIN", "rozi")
 MAX_ROWS = 512
 # Entries read from a directory tree that is not a Git repository.
 MAX_WALK = 50_000
+PREVIEW_BYTES = 32 * 1024
 
 TABS = [
     {"id": "files", "label": "Files"},
@@ -98,19 +101,24 @@ def notify(message: str, error: bool = False) -> None:
     rozi("notify", message, "--title", "Finder", *(["--level", "error"] if error else []))
 
 
-def reports_search_text() -> bool:
-    """Whether this rozi's picker says what is typed, so a long list can follow the search."""
+def picker_capabilities() -> set[str]:
     try:
         description = json.loads(run([ROZI, "api", "describe"]) or "")
     except json.JSONDecodeError:
-        return False
+        return set()
     capabilities = description.get("capabilities") if isinstance(description, dict) else None
-    return isinstance(capabilities, list) and "pick-query-events" in capabilities
+    if not isinstance(capabilities, list):
+        return set()
+    return {c for c in capabilities if isinstance(c, str)}
 
 
 def repository_root(cwd: str) -> str | None:
     output = run(["git", "-C", cwd, "rev-parse", "--show-toplevel"])
     root = output.strip() if output else ""
+    if not root:
+        path = Path(cwd)
+        if any((parent / ".git").exists() for parent in (path, *path.parents)):
+            raise FinderError("Cannot read this repository. Check that git is installed here")
     return root or None
 
 
@@ -170,10 +178,10 @@ def walk_paths(base: str, hidden: bool) -> tuple[list[str], list[str]]:
             except OSError:
                 continue
             dirs.append(path)
-            tracked = git_paths(child.path) if os.path.exists(os.path.join(child.path, ".git")) else None
-            if tracked is None:
+            if not os.path.exists(os.path.join(child.path, ".git")):
                 queue.append(path)
             else:
+                tracked = git_paths(child.path) or []
                 room = max(0, MAX_WALK - len(files) - len(dirs))
                 files.extend(os.path.join(path, inner) for inner in tracked[:room])
     return files, dirs
@@ -181,9 +189,12 @@ def walk_paths(base: str, hidden: bool) -> tuple[list[str], list[str]]:
 
 def tree_entries(base: str, in_repository: bool, hidden: bool) -> tuple[list[Entry], list[Entry]]:
     """Files and directories under `base`, each most recently changed first."""
-    listed = git_paths(base) if in_repository else None
     extra_dirs: list[str] = []
-    if listed is None:
+    if in_repository:
+        listed = git_paths(base)
+        if listed is None:
+            raise FinderError("Git could not list this repository")
+    else:
         listed, extra_dirs = walk_paths(base, hidden)
 
     now = time.time()
@@ -356,18 +367,75 @@ def copy_to_clipboard(text: str) -> None:
     raise FinderError("No clipboard tool found: install wl-clipboard, xclip, or xsel")
 
 
+def diff_preview(entry: Entry, root: str) -> tuple[str, str]:
+    args = ["git", "-C", root, "--literal-pathspecs", "diff", "--no-color",
+            "--no-ext-diff", "--no-textconv"]
+    if entry.group == "Staged":
+        args.append("--cached")
+    with subprocess.Popen(
+        [*args, "--", entry.path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+    ) as diff:
+        assert diff.stdout is not None
+        data = diff.stdout.read(PREVIEW_BYTES)
+    if b"\nBinary files " in data:
+        return "text", "Binary file"
+    if data:
+        return "diff", data.decode("utf-8", "replace")
+    return "text", "No diff available"
+
+
+def preview(entry: Entry, root: str | None) -> tuple[str, str]:
+    """Return a short text or diff preview, without following links to special files."""
+    path = entry.path
+    try:
+        try:
+            status = os.lstat(path)
+        except FileNotFoundError:
+            if root and entry.description == "deleted":
+                return diff_preview(entry, root)
+            raise
+        if stat.S_ISDIR(status.st_mode):
+            with os.scandir(path) as children:
+                names = sorted(
+                    child.name + ("/" if child.is_dir(follow_symlinks=False) else "")
+                    for child in islice(children, 200)
+                )
+            return "text", "\n".join(names) or "Empty directory"
+        if not stat.S_ISREG(status.st_mode):
+            return "text", "No preview for links or special files"
+        if status.st_size > 2 * 1024 * 1024:
+            return "text", "File too large to preview"
+        # A file can be replaced between lstat and open. Don't block on a FIFO or read a device.
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return "text", "No preview for special files"
+            data = os.read(fd, PREVIEW_BYTES)
+        finally:
+            os.close(fd)
+        if b"\0" in data:
+            return "text", "Binary file"
+        if root and entry.group != "Untracked":
+            return diff_preview(entry, root)
+        return "text", data.decode("utf-8", "replace")
+    except OSError:
+        return "text", "Cannot read this path"
+
+
 class Finder:
-    def __init__(self, cwd: str, tab: str) -> None:
+    def __init__(self, cwd: str, tab: str, pane: str, remote: bool = False) -> None:
         config = settings()
         self.cwd = cwd
-        self.pane = os.environ.get("ROZI_SOURCE_PANE", "")
+        self.pane = pane
+        self.remote = remote
         self.editor = str(config.get("editor") or "")
         self.root = repository_root(cwd)
         self.base = self.root if self.root and config.get("root") != "directory" else cwd
         self.hidden = config.get("hidden") is True
         self.tab = tab if tab in TAB_IDS else "files"
         self.entries: dict[str, list[Entry]] = {}
-        self.live = reports_search_text()
+        self.capabilities = picker_capabilities()
+        self.live = "pick-query-events" in self.capabilities
         if not self.live:
             # The legacy search action must be declared up front if any tab overflows.
             for name in TAB_IDS:
@@ -383,7 +451,10 @@ class Finder:
         elif tab == "changed":
             self.entries[tab] = changed_entries(self.root, self.base) if self.root else []
         elif tab == "jump":
-            self.entries[tab] = jump_entries(session_panes(), self.cwd)
+            panes = session_panes()
+            if not self.remote and os.environ.get("ROZI_REMOTE_HOST"):
+                panes = [pane for pane in panes if pane.get("workspace") == 0]
+            self.entries[tab] = jump_entries(panes, self.cwd)
 
     def oversized(self, tab: str) -> bool:
         return len(self.entries[tab]) > MAX_ROWS
@@ -396,9 +467,13 @@ class Finder:
         return [entry.row() for entry in search(self.entries[tab], query)[:MAX_ROWS]]
 
     def request(self) -> dict[str, object]:
+        copy = {"id": "copy", "key": "ctrl-y", "label": "copy", "close": True}
+        if "pick-copy" in self.capabilities:
+            copy["copy"] = True
         request: dict[str, object] = {
             "title": f"Find in {os.path.basename(self.base) or self.base}",
-            "width": 90,
+            # A preview needs the room that long paths would otherwise take.
+            "width": 70 if "pick-preview" in self.capabilities else 90,
             "empty": "Nothing here",
             "tabs": TABS,
             "tab": self.tab,
@@ -406,9 +481,13 @@ class Finder:
             "actions": [
                 {"id": "go", "key": "ctrl-g", "label": "go", "close": True},
                 {"id": "open", "key": "ctrl-o", "label": "open", "close": True},
-                {"id": "copy", "key": "ctrl-y", "label": "copy", "close": True},
+                copy,
             ],
         }
+        if "pick-preview" in self.capabilities:
+            request["preview"] = True
+        if "pick-multi" in self.capabilities:
+            request["multi"] = True
         if self.live:
             request["report_query"] = True
         elif any(self.oversized(tab) for tab in self.entries):
@@ -428,8 +507,8 @@ class Finder:
 
     # Actions
 
-    def insert(self, entry: Entry) -> None:
-        text = typed_path(entry, self.cwd, self.base) + " "
+    def insert(self, entries: list[Entry]) -> None:
+        text = "".join(typed_path(entry, self.cwd, self.base) + " " for entry in entries)
         target = ["--target", self.pane] if self.pane else []
         if not rozi("send-text", *target, text):
             raise FinderError("Could not type into the pane")
@@ -457,31 +536,42 @@ class Finder:
         if not rozi("split", "--cwd", directory, "--focus"):
             raise FinderError("Could not open a pane")
 
-    def open(self, entry: Entry) -> None:
-        if entry.is_dir:
-            if not rozi("split", "--cwd", entry.path, "--focus"):
+    def open(self, entries: list[Entry]) -> None:
+        files = [entry.path for entry in entries if not entry.is_dir]
+        for entry in entries:
+            if entry.is_dir and not rozi("split", "--cwd", entry.path, "--focus"):
                 raise FinderError("Could not open a pane")
+        if not files:
             return
         editor = self.editor or os.environ.get("VISUAL") or os.environ.get("EDITOR") or ""
         argv = shlex.split(editor)
         if not argv:
-            raise FinderError("No editor: set `editor` in [extensions.finder], or $EDITOR")
-        if not rozi("split", "--cwd", self.base, "--focus", "--argv", *argv, entry.path):
+            raise FinderError("Set $VISUAL or $EDITOR on this host, or `editor` in [extensions.finder]")
+        if not rozi("split", "--cwd", self.base, "--focus", "--argv", *argv, *files):
             raise FinderError("Could not open a pane")
 
-    def copy(self, entry: Entry) -> None:
-        copy_to_clipboard(entry.path)
-        notify(f"Copied {home_relative(entry.path)}")
-
-    def act(self, action: str | None, tab: str, selected: object) -> None:
-        entry = next((item for item in self.entries[tab] if item.path == selected), None)
-        if entry is None:
+    def act(self, tab: str, event: dict[str, object]) -> None:
+        action = event.get("action") or ("go" if tab == "jump" else "insert")
+        selected = event.get("selected")
+        marked = event.get("marked") if "pick-multi" in self.capabilities else None
+        paths = marked if isinstance(marked, list) and marked else [selected]
+        by_path = {entry.path: entry for entry in self.entries[tab]}
+        entries = [by_path[p] for p in paths if isinstance(p, str) and p in by_path]
+        if not entries:
             return
-        if action is None:
-            action = "go" if tab == "jump" else "insert"
-        handler = {"insert": self.insert, "go": self.go, "open": self.open, "copy": self.copy}
-        if action in handler:
-            handler[action](entry)
+        if action == "go":
+            self.go(by_path.get(selected, entries[0]))
+        elif action == "insert":
+            self.insert(entries)
+        elif action == "open":
+            self.open(entries)
+        elif action == "copy":
+            if "pick-copy" not in self.capabilities or event.get("copied") is not True:
+                if self.remote:
+                    raise FinderError("Update rozi on both machines to copy from a picker over SSH")
+                copy_to_clipboard("\n".join(entry.path for entry in entries))
+                label = home_relative(entries[0].path) if len(entries) == 1 else f"{len(entries)} paths"
+                notify(f"Copied {label}")
 
     # Picker stream
 
@@ -522,6 +612,27 @@ class Finder:
 
         threading.Thread(target=read_replies, daemon=True).start()
         waiting: list[dict[str, object] | None] = []
+
+        # A slow filesystem must not hold up query replies. Only the main loop writes to rozi.
+        highlights: queue.SimpleQueue[dict[str, object] | None] = queue.SimpleQueue()
+        latest = None
+
+        def read_previews() -> None:
+            while (request := highlights.get()) is not None:
+                if request is not latest:
+                    continue
+                tab = request["tab"]
+                entry = next((e for e in self.entries[tab] if e.path == request["highlighted"]), None)
+                if entry:
+                    kind, text = preview(entry, self.root if tab == "changed" else None)
+                    replies.put({
+                        "request": request,
+                        "tab": tab,
+                        "preview": {"id": entry.path, "kind": kind, "text": text},
+                    })
+
+        if "pick-preview" in self.capabilities:
+            threading.Thread(target=read_previews, daemon=True).start()
 
         def next_reply() -> dict[str, object] | None:
             reply = waiting.pop() if waiting else replies.get()
@@ -569,11 +680,20 @@ class Finder:
                 tab = event.get("tab")
                 if tab not in TAB_IDS:
                     continue
+                if "preview" in event:
+                    if latest is not None and event.get("request") is latest:
+                        alive = send({"tab": tab, "preview": event["preview"]})
+                    continue
+                if latest and latest["tab"] != tab:
+                    latest = None
                 if tab not in shown and not show(tab):
                     break
                 action = event.get("action")
                 query = event.get("query", event.get("input") if action == "search" else None)
-                if isinstance(query, str):
+                if "highlighted" in event and "pick-preview" in self.capabilities:
+                    latest = event
+                    highlights.put(event)
+                elif isinstance(query, str):
                     if self.answers_query(tab):
                         answer: dict[str, object] = {"tab": tab, "rows": self.rows(tab, query)}
                         if "query_seq" in event:
@@ -581,9 +701,11 @@ class Finder:
                             answer["query_seq"] = event["query_seq"]
                         alive = send(answer)
                 elif action is not None or "selected" in event:
-                    self.act(action, tab, event.get("selected"))
+                    self.act(tab, event)
                     break
         finally:
+            latest = None
+            highlights.put(None)
             try:
                 process.stdin.close()
             except (BrokenPipeError, OSError, ValueError):
@@ -596,7 +718,31 @@ def main(arguments: list[str]) -> int:
         print("run this through rozi: rozi run-action finder.files", file=sys.stderr)
         return 2
     try:
-        Finder(os.getcwd(), arguments[0] if arguments else "files").serve()
+        tab = arguments[0] if arguments and arguments[0] in TAB_IDS else "files"
+        remote = arguments[1:] == ["remote"]
+        pane = os.environ.get("ROZI_SOURCE_PANE", "")
+        if remote or os.environ.get("ROZI_REMOTE_HOST"):
+            if remote:
+                # Placed commands have no source pane. Pin both cwd and input to one focus.
+                try:
+                    layout = json.loads(run([ROZI, "layout", "get", "--format", "json"]) or "{}")
+                    pane = str(layout["data"]["client"]["focused_pane"])
+                except (ValueError, KeyError, TypeError):
+                    raise FinderError("Focus a pane and try Finder again") from None
+            matches = [p for p in session_panes() if str(p.get("id")) == pane]
+            if len(matches) != 1:
+                raise FinderError("Cannot identify the pane. Close scratchpad panes and try again")
+            source = matches[0]
+            if not remote and source.get("workspace") != 0:
+                if not rozi("run-action", f"finder.remote-{tab}"):
+                    raise FinderError("Could not start Finder on the session host")
+                return 0
+            cwd = source.get("cwd")
+            if not isinstance(cwd, str) or not os.path.isabs(cwd) or not os.path.isdir(cwd):
+                raise FinderError("Pane directory unavailable. Change directory and try again")
+        else:
+            cwd = os.getcwd()
+        Finder(cwd, tab, pane, remote).serve()
     except FinderError as error:
         # The notification is the report; a non-zero exit would add rozi's vaguer one.
         notify(str(error), error=True)
