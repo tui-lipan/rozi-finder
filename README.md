@@ -4,7 +4,7 @@ A picker for the files and directories around the pane you are in. Find a path b
 it, then type it into the pane, `cd` to it, open it, or copy it. It works the same whatever runs
 in the pane: a shell, an editor, or a coding agent's prompt.
 
-![The Finder picker over two rozi panes, filtered to files matching "api"](docs/screenshot.webp)
+![The Finder picker over two rozi panes, with one changed file marked and the diff of another beside the list](docs/screenshot.webp)
 
 ## Requirements
 
