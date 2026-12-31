@@ -8,7 +8,7 @@ in the pane: a shell, an editor, or a coding agent's prompt.
 
 ## Requirements
 
-- rozi 0.0.46 or newer
+- rozi 0.0.47 or newer
 - Python 3.10 or newer, available as `python3`
 - Linux or macOS
 - Optional: `git`, to list a repository; [zoxide](https://github.com/ajeetdsouza/zoxide), for the
@@ -42,7 +42,7 @@ Later releases can be applied with `rozi extensions update finder`.
 ## Use
 
 Press `Ctrl+A`, then `x`, then `f`, or choose **Find files…** in the command palette. Type to
-filter, and switch tabs with `Tab` and `Shift+Tab`. On rozi 0.0.47 or newer you can start typing
+filter, and switch tabs with `Tab` and `Shift+Tab`. You can start typing
 while the list loads. Files and Directories share one scan. Changed and Jump load when you
 first visit them.
 
@@ -65,7 +65,7 @@ Git lists it, so what it ignores, such as a build directory, stays out.
 | `Ctrl+Y` | Copy absolute paths to the client's clipboard, one per line. |
 | `Ctrl+T` | Mark or unmark a row and move down, when rozi supports marks. |
 | `Alt+Up`, `Alt+Down` | Scroll the preview, when visible. The mouse wheel also scrolls it. |
-| `Ctrl+F` | Search every entry. Shown only for a large tree on an older rozi; see [Searching](#searching). |
+| `Ctrl+F` | Search every entry. Shown only for a large tree on a remote host with an older rozi; see [Searching](#searching). |
 | `Esc` | Close the picker. |
 
 A typed path is relative to the pane's directory when it is inside the pane's directory or
@@ -124,12 +124,11 @@ most recently changed first.
 A rozi picker holds 512 rows, so in a tree with more entries each tab starts with the 512 most
 recently changed, and typing brings in matches from the whole tree.
 
-Both need rozi 0.0.47 or newer, whose `rozi api describe` lists `pick-query-events`. On 0.0.47
-itself, rozi re-ranks the list a moment after each keystroke and the highlight can land partway
-down it; later versions keep the order and highlight the first row. On an older rozi, rozi ranks
-the matches, and typing filters only the 512 rows shown: to reach the rest, type what you are
-looking for and press `Ctrl+F`, then `Enter`. Search with an empty field to get the recent entries
-back.
+On rozi 0.0.47 itself, the list is re-ranked a moment after each keystroke and the highlight can
+land partway down it; later versions keep the order and highlight the first row. When a remote
+host runs an older rozi, typing filters only the 512 rows shown: to reach the rest, type what you
+are looking for and press `Ctrl+F`, then `Enter`. Search with an empty field to get the recent
+entries back.
 
 ## Settings
 
